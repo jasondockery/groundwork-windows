@@ -542,7 +542,7 @@ function Invoke-GroundworkRexHostInstall {
                 Write-Warning ("{0}: winget exited {1}. Check source availability and device policy; this is not verified success." -f $script:RexWingetPackageId, $installProc.ExitCode)
                 return $false
             }
-            Write-Output 'Rex server (alpha): package command completed. Verify with `rex --version`, configure %AppData%\rex\init.lua (`rex config check`), and run `rex server install --user` or `rex server start`. See docs/rex.md.'
+            Write-Output 'Rex server (alpha): package command completed. Verify with `rex version`, configure %AppData%\rex\init.lua (`rex config check`), and run `rex server install --user` or `rex server start`. See docs/rex.md.'
         } finally {
             if (-not $installProc.HasExited) {
                 $installProc.Kill($true)

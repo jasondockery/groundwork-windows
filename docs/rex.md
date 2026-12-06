@@ -49,7 +49,7 @@ bash install-rex.sh --check
 
 This verifies:
 
-- `rex --version` is available on `PATH`
+- `rex version` is available on `PATH`
 - `~/.config/rex/init.lua` exists and passes `rex config check`
 - WSL2 systemd status and `rex server status`
 
@@ -87,7 +87,7 @@ On the Windows host:
 
 - Configuration lives at `%AppData%\rex\init.lua` (override with `REX_CONFIG`).
 - Start the server with `rex server start` or register it for your user session with `rex server install --user`.
-- Verify with `rex --version` and `rex config check`, and apply edits with `rex config reload`.
+- Verify with `rex version` and `rex config check`, and apply edits with `rex config reload`.
 
 ## Updating and removing
 

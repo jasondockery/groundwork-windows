@@ -96,10 +96,10 @@ run_doctor() {
 
   if command -v rex >/dev/null 2>&1; then
     local version
-    if version=$(rex --version 2>&1); then
+    if version=$(rex version 2>&1); then
       echo "rex CLI: OK ($version)"
     else
-      echo "rex CLI: FAIL (found at $(command -v rex), but 'rex --version' failed)" >&2
+      echo "rex CLI: FAIL (found at $(command -v rex), but 'rex version' failed)" >&2
       ok=0
     fi
   else
@@ -165,8 +165,8 @@ EOF
 }
 
 # 1. Install Rex if not already available.
-if command -v rex >/dev/null 2>&1 && rex --version >/dev/null 2>&1; then
-  echo "Rex is already installed ($(rex --version 2>&1))."
+if command -v rex >/dev/null 2>&1 && rex version >/dev/null 2>&1; then
+  echo "Rex is already installed ($(rex version 2>&1))."
 else
   if ! command -v curl >/dev/null 2>&1; then
     echo "curl is required to fetch the official Rex installer ($installer_url). Install curl first, then rerun." >&2
@@ -197,11 +197,11 @@ else
   echo "Running official Rex installer..."
   timeout --kill-after=5s "$install_timeout" sh "$tmp_installer" "${installer_args[@]}" </dev/null
 
-  if ! command -v rex >/dev/null 2>&1 || ! rex --version >/dev/null 2>&1; then
-    echo "Rex installer finished, but 'rex --version' is not usable on PATH ($PATH)." >&2
+  if ! command -v rex >/dev/null 2>&1 || ! rex version >/dev/null 2>&1; then
+    echo "Rex installer finished, but 'rex version' is not usable on PATH ($PATH)." >&2
     exit 1
   fi
-  echo "Rex installed ($(rex --version 2>&1))."
+  echo "Rex installed ($(rex version 2>&1))."
 fi
 
 # 2. Configure systemd service when systemd is active in WSL2.
