@@ -14,9 +14,13 @@ BOOTSTRAP = REPO / 'bootstrap.sh'
 FAKE_REX = """#!/usr/bin/env bash
 echo "rex $*" >> "$FAKE_LOG"
 case "$1" in
-  --version)
-    echo "rex 0.1.0-test"
+  version)
+    echo "rex 1.0.1-test"
     exit 0
+    ;;
+  --version)
+    echo "Error: unknown flag: --version" >&2
+    exit 1
     ;;
   config)
     if [[ "$2" == "check" ]]; then
@@ -153,6 +157,8 @@ class RexHelperTests(unittest.TestCase):
         calls = self.calls()
         self.assertTrue(any('https://pkgs.superlogical.com/rex/install.sh' in c for c in calls), calls)
         self.assertTrue(any(c.startswith('timeout --kill-after=5s 300 curl ') for c in calls), calls)
+        self.assertIn('rex version', calls)
+        self.assertNotIn('rex --version', calls)
         self.assertIn('rex server install', calls)
         self.assertIn('rex config check', calls)
         config_file = self.home / '.config' / 'rex' / 'init.lua'
