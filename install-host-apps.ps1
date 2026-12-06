@@ -6,6 +6,7 @@ param(
     [switch]$DeclineBraveDefault,
     [switch]$RunBraveDefaultStep,
     [switch]$ApplyBrowserPolicy,
+    [switch]$InstallRexServer,
     [switch]$Help
 )
 
@@ -19,6 +20,9 @@ $packages = @(
     @{ Name = 'Brave'; Id = 'Brave.Brave'; Source = 'winget' }
 )
 $script:BravePolicyKey = 'HKLM:\Software\Policies\BraveSoftware\Brave'
+$script:RexWingetSourceName = 'rex'
+$script:RexWingetSourceUrl = 'https://pkgs.superlogical.com/rex/winget'
+$script:RexWingetPackageId = 'Superlogical.RexServer'
 $script:EdgeProgIds = @('MSEdgeHTM', 'AppXq0fevzme2pys62n3e0fbqa7peapykr8v', 'Microsoft Edge')
 $script:BitwardenPasswordManagerWhen = 'Bitwarden is the password manager.'
 $script:UrlAssociationSource = @'
@@ -470,15 +474,96 @@ function Write-BraveHostOffers {
     if ($extension) { Write-Output $extension }
 }
 
+function Invoke-GroundworkRexHostInstall {
+    [CmdletBinding(SupportsShouldProcess)]
+    param()
+    if (-not $IsWindows -and -not $WhatIfPreference) {
+        throw 'Run this script on the Windows host, not inside WSL, macOS, or Linux.'
+    }
+    $sourceTarget = "$($script:RexWingetSourceName) ($($script:RexWingetSourceUrl))"
+    $shouldAddSource = $PSCmdlet.ShouldProcess($sourceTarget, 'Add explicit WinGet REST source for Rex')
+    $shouldInstallPkg = $PSCmdlet.ShouldProcess($script:RexWingetPackageId, 'Install alpha Rex server via MSI from explicit rex WinGet source')
+    if (-not $shouldAddSource -and -not $shouldInstallPkg) {
+        return $true
+    }
+    $winget = Get-Command winget.exe -CommandType Application -ErrorAction Stop
+    if ($shouldAddSource) {
+        $checkArgs = @('source', 'list', '--name', $script:RexWingetSourceName, '--disable-interactivity')
+        $checkProc = Start-Process -FilePath $winget.Source -ArgumentList $checkArgs -PassThru -NoNewWindow -Wait
+        $sourceExists = ($checkProc.ExitCode -eq 0)
+        $checkProc.Dispose()
+        if (-not $sourceExists) {
+            $sourceArgs = @(
+                'source', 'add',
+                '--name', $script:RexWingetSourceName,
+                '--arg', $script:RexWingetSourceUrl,
+                '--type', 'Microsoft.Rest',
+                '--explicit',
+                '--accept-source-agreements',
+                '--disable-interactivity'
+            )
+            Write-Output ("Requesting WinGet source '{0}' ({1}); deadline 10 minutes." -f $script:RexWingetSourceName, $script:RexWingetSourceUrl)
+            $sourceProc = Start-Process -FilePath $winget.Source -ArgumentList $sourceArgs -PassThru -NoNewWindow
+            try {
+                if (-not $sourceProc.WaitForExit(600000)) {
+                    throw 'Adding the rex WinGet source exceeded its 10-minute deadline.'
+                }
+                if ($sourceProc.ExitCode -ne 0) {
+                    Write-Warning ("WinGet source add for '{0}' exited {1}. Check network and device policy; Rex server was not installed." -f $script:RexWingetSourceName, $sourceProc.ExitCode)
+                    return $false
+                }
+            } finally {
+                if (-not $sourceProc.HasExited) {
+                    $sourceProc.Kill($true)
+                    if (-not $sourceProc.WaitForExit(10000)) { throw 'The owned winget source process could not be confirmed stopped.' }
+                }
+                $sourceProc.Dispose()
+            }
+        }
+    }
+    if ($shouldInstallPkg) {
+        $installArgs = @(
+            'install',
+            '--id', $script:RexWingetPackageId,
+            '--exact',
+            '--source', $script:RexWingetSourceName,
+            '--installer-type', 'msi',
+            '--accept-source-agreements',
+            '--accept-package-agreements',
+            '--disable-interactivity'
+        )
+        Write-Output ("Requesting {0} (alpha); deadline 10 minutes. Ctrl+C cancels the owned installer process tree." -f $script:RexWingetPackageId)
+        $installProc = Start-Process -FilePath $winget.Source -ArgumentList $installArgs -PassThru -NoNewWindow
+        try {
+            if (-not $installProc.WaitForExit(600000)) {
+                throw ("{0} exceeded its 10-minute deadline; installation was not verified." -f $script:RexWingetPackageId)
+            }
+            if ($installProc.ExitCode -ne 0) {
+                Write-Warning ("{0}: winget exited {1}. Check source availability and device policy; this is not verified success." -f $script:RexWingetPackageId, $installProc.ExitCode)
+                return $false
+            }
+            Write-Output 'Rex server (alpha): package command completed. Verify with `rex --version`, configure %AppData%\rex\init.lua (`rex config check`), and run `rex server install --user` or `rex server start`. See docs/rex.md.'
+        } finally {
+            if (-not $installProc.HasExited) {
+                $installProc.Kill($true)
+                if (-not $installProc.WaitForExit(10000)) { throw 'The owned installer could not be confirmed stopped.' }
+            }
+            $installProc.Dispose()
+        }
+    }
+    return $true
+}
+
 if ($Help) {
-    Write-Output 'Usage: pwsh -File ./install-host-apps.ps1 [-Install [-WhatIf]] [-SetDefaultBrowser [-WhatIf]] [-DeclineBraveDefault] [-RunBraveDefaultStep] [-ApplyBrowserPolicy [-WhatIf]]'
+    Write-Output 'Usage: pwsh -File ./install-host-apps.ps1 [-Install [-WhatIf]] [-SetDefaultBrowser [-WhatIf]] [-DeclineBraveDefault] [-RunBraveDefaultStep] [-ApplyBrowserPolicy [-WhatIf]] [-InstallRexServer [-WhatIf]]'
     Write-Output 'Default: show the package plan. -Install requests the newest available official packages and accepts their source/package agreements.'
     Write-Output 'The Brave package id is Brave.Brave from winget. -Install opens Windows Settings on Brave once, after Brave installs and its version is readable, so you can confirm it as the default; it never overrides a later choice, and only offers when the default is not Edge. In a remote or non-interactive session it defers. -SetDefaultBrowser is the manual path. -DeclineBraveDefault records a no and cannot be combined with -SetDefaultBrowser. -RunBraveDefaultStep runs only that one-time step, for a retry. Windows does not let a program set that default.'
     Write-Output '-ApplyBrowserPolicy writes the shared policies from core/browser/brave.json. It needs 64-bit Administrator PowerShell and leaves other values under that key alone.'
+    Write-Output '-InstallRexServer is an explicit opt-in for the alpha Windows Rex server (adds the explicit rex WinGet REST source and installs Superlogical.RexServer via MSI). Most Groundwork setups run Rex inside WSL2 instead; see docs/rex.md.'
     Write-Output 'Run on the Windows host with PowerShell 7 and App Installer (winget). Sign-in and device approval remain local.'
     return
 }
-if (-not $Install -and -not $SetDefaultBrowser -and -not $ApplyBrowserPolicy -and -not $DeclineBraveDefault -and -not $RunBraveDefaultStep) {
+if (-not $Install -and -not $SetDefaultBrowser -and -not $ApplyBrowserPolicy -and -not $DeclineBraveDefault -and -not $RunBraveDefaultStep -and -not $InstallRexServer) {
     $packages | ForEach-Object { Write-Output ("{0}: {1} ({2})" -f $_.Name, $_.Id, $_.Source) }
     Write-Output 'Plan only. Use -Install after reviewing the packages; -Install -WhatIf previews without running winget.'
     Write-BraveHostOffers
@@ -547,4 +632,7 @@ if ($SetDefaultBrowser) {
     if ($script:BraveSettingsOpened) { Write-BraveDefaultState -State 'manual' -Outcome 'settings-opened' }
 }
 if ($ApplyBrowserPolicy) { Invoke-GroundworkBravePolicy }
+if ($InstallRexServer) {
+    if (-not (Invoke-GroundworkRexHostInstall)) { $failed = $true }
+}
 if ($failed) { throw 'One or more requested native apps could not be verified. Successful installations remain installed; repair the reported package and rerun.' }

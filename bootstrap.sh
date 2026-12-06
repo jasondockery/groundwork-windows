@@ -2,19 +2,22 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: $0 [--prepare-only] [--with-git-filter-repo]"
+  echo "Usage: $0 [--prepare-only] [--with-git-filter-repo] [--with-rex]"
   echo "Run inside WSL2 to prepare and apply the shared Groundwork Unix environment."
   echo "--prepare-only clones the engine and prints preview steps without applying it."
   echo "--with-git-filter-repo installs git-filter-repo for your user with pipx, never with root. It is off by default."
+  echo "--with-rex installs and configures Rex inside WSL2 and seeds ~/.config/rex/init.lua non-destructively. See docs/rex.md."
   echo "See docs/git-filter-repo.md."
 }
 
 prepare_only=0
 with_git_filter_repo=0
+with_rex=0
 for arg in "$@"; do
   case "$arg" in
     --prepare-only) prepare_only=1 ;;
     --with-git-filter-repo) with_git_filter_repo=1 ;;
+    --with-rex) with_rex=1 ;;
     --help | -h) usage; exit 0 ;;
     *) echo "Unknown argument: $arg" >&2; usage >&2; exit 64 ;;
   esac
@@ -68,6 +71,12 @@ fi
 # user with no root and never runs a history rewrite. See docs/git-filter-repo.md.
 if [[ $with_git_filter_repo -eq 1 ]]; then
   bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/install-git-filter-repo.sh"
+fi
+
+# Opt-in WSL2 Rex server, CLI, and non-destructive ~/.config/rex/init.lua setup.
+# See docs/rex.md.
+if [[ $with_rex -eq 1 ]]; then
+  bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/install-rex.sh"
 fi
 
 exec chezmoi --source "$engine_dir" init --apply
