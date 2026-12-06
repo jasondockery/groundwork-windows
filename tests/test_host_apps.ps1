@@ -27,10 +27,13 @@ foreach ($case in @(@{ Args = @('-Help') }, @{ Args = @() }, @{ Args = @('-Insta
     if ($arguments.Count -eq 0 -and -not $output.Contains('Brave: Brave.Brave (winget)')) { throw 'The package plan omitted the Brave.Brave winget id.' }
     if ($arguments.Count -eq 0 -and $output -notlike "*https://chromewebstore.google.com/detail/$extensionId*") { throw 'The plan omitted the extension offer from brave.json.' }
     if (-not $IsWindows -and $arguments.Count -eq 0 -and $output -match 'importData') { throw 'The Linux plan offered a Windows browser import.' }
+    if ($arguments.Count -eq 0 -and $output -match 'Superlogical\.RexServer') { throw 'Default plan included opt-in Superlogical.RexServer.' }
     if ($arguments -contains '-Help' -and $output -notmatch '-SetDefaultBrowser') { throw 'Help omitted -SetDefaultBrowser.' }
     if ($arguments -contains '-Help' -and $output -notmatch '-ApplyBrowserPolicy') { throw 'Help omitted -ApplyBrowserPolicy.' }
+    if ($arguments -contains '-Help' -and $output -notmatch '-InstallRexServer') { throw 'Help omitted -InstallRexServer.' }
     if ($arguments -contains '-WhatIf' -and -not $output.Contains('target "FreeTube"')) { throw 'The WhatIf preview omitted FreeTube.' }
     if ($arguments -contains '-WhatIf' -and -not $output.Contains('target "Brave"')) { throw 'The WhatIf preview omitted Brave.' }
+    if ($arguments -contains '-WhatIf' -and $output -match 'Superlogical\.RexServer') { throw 'Default -Install -WhatIf included opt-in Superlogical.RexServer.' }
     if ($arguments -contains '-WhatIf' -and $output -match 'Requesting ') { throw 'WhatIf ran winget.' }
 }
 $output = & $pwsh -NoProfile -File $script -UnknownArgument *>&1 | Out-String
@@ -38,6 +41,18 @@ if ($LASTEXITCODE -eq 0) { throw 'An invalid argument was accepted.' }
 $helpWithPolicy = & $pwsh -NoProfile -File $script -Help -ApplyBrowserPolicy *>&1 | Out-String
 if ($LASTEXITCODE -ne 0) { throw $helpWithPolicy }
 if ($helpWithPolicy -notmatch '-ApplyBrowserPolicy') { throw 'Help combined with -ApplyBrowserPolicy did not print usage.' }
+$rexWhatIf = & $pwsh -NoProfile -File $script -InstallRexServer -WhatIf *>&1 | Out-String
+if ($LASTEXITCODE -ne 0) { throw $rexWhatIf }
+if ($rexWhatIf -notmatch 'https://pkgs\.superlogical\.com/rex/winget') { throw "Rex WhatIf preview omitted the rex WinGet source URL.`n$rexWhatIf" }
+if ($rexWhatIf -notmatch 'Superlogical\.RexServer') { throw "Rex WhatIf preview omitted Superlogical.RexServer.`n$rexWhatIf" }
+if ($rexWhatIf -match 'Requesting ') { throw "Rex WhatIf ran winget.`n$rexWhatIf" }
+$helpWithRex = & $pwsh -NoProfile -File $script -Help -InstallRexServer *>&1 | Out-String
+if ($LASTEXITCODE -ne 0) { throw $helpWithRex }
+if ($helpWithRex -notmatch '-InstallRexServer') { throw 'Help combined with -InstallRexServer did not print usage.' }
+if (-not $IsWindows) {
+    $rexLinux = & $pwsh -NoProfile -File $script -InstallRexServer *>&1 | Out-String
+    if ($LASTEXITCODE -eq 0 -or $rexLinux -notmatch 'Windows host') { throw "Non-Windows -InstallRexServer was not refused.`n$rexLinux" }
+}
 
 . $script -Help | Out-Null
 $settingsBitnessSentence = 'Open 64-bit PowerShell 7, then rerun: pwsh -File ./install-host-apps.ps1 -SetDefaultBrowser. No Settings page was opened.'

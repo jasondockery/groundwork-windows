@@ -76,3 +76,9 @@ The native host script is separate from WSL setup. Codex CLI, Claude Code, Grok 
 The commit identity guard is installed by the shared engine's apply, not by this repository. See [commit identity guard](docs/commit-identity.md).
 
 `bash bootstrap.sh --with-git-filter-repo` installs `git-filter-repo` inside WSL2, for your user, with pipx, with no root. It is off by default and is never installed otherwise. Setup never rewrites history. The procedure is the shared [history purge runbook](https://github.com/jasondockery/groundwork-core/blob/v0.8.1/docs/history-purge.md); the proof check and removal are in [git-filter-repo](docs/git-filter-repo.md).
+
+## Rex (persistent terminal multiplexer)
+
+[Rex](https://www.superlogical.com/rex) runs primarily inside WSL2 alongside your repositories and agent tools. Run `bash bootstrap.sh --with-rex` (or standalone `bash install-rex.sh`) inside WSL2 to install Rex from Superlogical's official Linux installer, run `rex server install` when WSL2 systemd is active, and seed `~/.config/rex/init.lua` non-destructively. Verify any time with `bash install-rex.sh --check`.
+
+For optional alpha Windows-host support, use `pwsh -File ./install-host-apps.ps1 -InstallRexServer` (preview first with `-WhatIf`). See [Rex on Windows and WSL2](docs/rex.md) for systemd setup, SSH/Tailscale attachment from macOS/iOS/Windows, and Windows host details.
