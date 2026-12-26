@@ -181,10 +181,13 @@ class GitCredentialWrapperTests(unittest.TestCase):
             ("--map", "jasondockery=a=b"),
             ("--map", "jasondockery=jasondockery", "--map", "bad_owner=bad_acct"),
             ("--map", "jasondockery=jasondockery", "--map", "JASONDOCKERY=unlogged"),
+            ("--helper", ""),
             ("--helper", "relative/path"),
             ("--helper", "/path with spaces/helper"),
             ("--helper", str(non_exec_helper)),
             ("--check", "--map", "jasondockery=jasondockery"),
+            ("--check", "--helper", ""),
+            ("--check", "--root", ""),
         ]
         # Verify while logged in and while logged out.
         for tokens in ({"jasondockery": "tok-personal-123"}, {}):
@@ -339,6 +342,78 @@ class GitCredentialWrapperTests(unittest.TestCase):
         content_after = owned.read_text()
         self.assertIn("jasondockery = jasondockery", content_after)
         self.assertNotIn("example-org", content_after)
+
+    def test_flagless_rerun_preserves_custom_helper(self) -> None:
+        self.set_gh_state(tokens={"jasondockery": "tok-personal-123"}, active="jasondockery")
+        custom_helper = self.root / "custom-helper.sh"
+        shutil.copy2(REPO / "core" / "git-credential" / "owner-credential-helper.sh", custom_helper)
+        custom_helper.chmod(0o755)
+
+        self.run_wrapper("--helper", str(custom_helper), status=0)
+        owned = self.xdg_config / "groundwork" / "github-https.gitconfig"
+        self.assertIn(f"helper = {custom_helper}", owned.read_text())
+
+        rerun = self.run_wrapper(status=0)
+        self.assertIn("nothing changed", rerun.stdout)
+        self.assertIn(f"helper = {custom_helper}", owned.read_text())
+
+    def test_core_setup_failure_rolls_back_fresh_and_existing_configs(self) -> None:
+        self.set_gh_state(tokens={"jasondockery": "tok-personal-123"}, active="jasondockery")
+        owned = self.xdg_config / "groundwork" / "github-https.gitconfig"
+        broken_helper = self.root / "broken-helper.sh"
+        broken_helper.write_text("#!/usr/bin/env bash\nexit 0\n")
+        broken_helper.chmod(0o755)
+
+        # 1. Fresh HOME: broken helper fails core verification -> owned file and include.path are rolled back.
+        self.run_wrapper("--helper", str(broken_helper), status=1)
+        self.assertFalse(owned.exists())
+        includes = subprocess.run(
+            ["git", "config", "--global", "--get-all", "include.path"],
+            cwd="/",
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertNotIn(str(owned), includes.stdout)
+
+        # 2. Existing working HOME: broken helper fails core verification -> prior owned file is restored.
+        self.run_wrapper(status=0)
+        before_bytes = owned.read_bytes()
+        self.run_wrapper("--helper", str(broken_helper), status=1)
+        self.assertTrue(owned.exists())
+        self.assertEqual(owned.read_bytes(), before_bytes)
+        fill = self.credential_fill("jasondockery/demo.git")
+        self.assertEqual(fill.returncode, 0, fill.stderr)
+        self.assertIn("username=jasondockery", fill.stdout)
+
+        # 3. Lock contention: wrapper must NOT roll back or delete owned_file when lock is held.
+        lock_file = Path(f"{owned}.lock")
+        lock_file.write_text("other-process")
+        try:
+            lock_res = self.run_wrapper(status=1)
+            self.assertIn(".lock exists:", lock_res.stderr)
+            self.assertTrue(owned.exists())
+            self.assertEqual(owned.read_bytes(), before_bytes)
+        finally:
+            lock_file.unlink(missing_ok=True)
+
+        # 4. Shadowed ~/.gitconfig.local on fresh HOME -> rolls back owned file so logout does not quit=1.
+        owned.unlink()
+        subprocess.run(
+            ["git", "config", "--global", "--unset-all", "include.path"],
+            cwd="/",
+            env=self.env,
+            check=True,
+        )
+        local_cfg = self.home / ".gitconfig.local"
+        local_cfg.write_text('[credential "https://github.com"]\n\thelper = store\n')
+        (self.home / ".gitconfig").write_text(
+            f"[include]\n\tpath = {owned}\n[include]\n\tpath = {local_cfg}\n"
+        )
+        shadow_res = self.run_wrapper(status=1)
+        self.assertIn("shadows", shadow_res.stderr)
+        self.assertFalse(owned.exists())
 
     def test_bootstrap_wires_setup_github_https_without_aborting(self) -> None:
         scripts = self.root / "scripts"

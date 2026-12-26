@@ -33,6 +33,7 @@ EOF
 
 check_only=0
 helper=""
+helper_set=0
 maps=()
 doctor_args=()
 
@@ -48,12 +49,13 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     --helper)
-      [ $# -ge 2 ] || { echo "Missing value for --helper." >&2; usage >&2; exit 64; }
+      [ $# -ge 2 ] && [ -n "$2" ] || { echo "Missing or empty value for --helper." >&2; usage >&2; exit 64; }
       helper="$2"
+      helper_set=1
       shift 2
       ;;
     --root)
-      [ $# -ge 2 ] || { echo "Missing value for --root." >&2; usage >&2; exit 64; }
+      [ $# -ge 2 ] && [ -n "$2" ] || { echo "Missing or empty value for --root." >&2; usage >&2; exit 64; }
       doctor_args+=(--root "$2")
       shift 2
       ;;
@@ -104,7 +106,7 @@ validate_setup_args() {
     esac
     seen_owners="$seen_owners$owner "
   done
-  if [ -n "$helper" ]; then
+  if [ "$helper_set" -eq 1 ]; then
     case "$helper" in
       /*) ;;
       *) echo "Invalid --helper path (must be an absolute path): $helper" >&2; usage >&2; exit 64 ;;
@@ -121,7 +123,7 @@ validate_setup_args() {
 }
 
 if [ "$check_only" -eq 1 ]; then
-  if [ ${#maps[@]} -gt 0 ] || [ -n "$helper" ]; then
+  if [ ${#maps[@]} -gt 0 ] || [ "$helper_set" -eq 1 ]; then
     echo "--map and --helper cannot be used with --check/--doctor." >&2
     usage >&2
     exit 64
@@ -187,6 +189,23 @@ EOF
   fi
 fi
 
+if [ "$helper_set" -eq 0 ] && [ -f "$owned_file" ]; then
+  existing_helper=$(git config --file "$owned_file" --get-all credential.https://github.com.helper 2>/dev/null | sed -n 2p || true)
+  case "$existing_helper" in
+    '' | */groundwork/git-credential/owner-credential-helper.sh) ;;
+    /*)
+      case "$existing_helper" in
+        *[!A-Za-z0-9/._+@~-]*) ;;
+        *)
+          if [ -x "$existing_helper" ]; then
+            helper="$existing_helper"
+          fi
+          ;;
+      esac
+      ;;
+  esac
+fi
+
 deactivate_stale_owned_file() {
   if [ -e "$owned_file" ] || [ -L "$owned_file" ]; then
     rm -f -- "$owned_file"
@@ -226,4 +245,65 @@ if [ -n "$helper" ]; then
   active_args+=(--helper "$helper")
 fi
 
-bash "$core_setup" "${active_args[@]}"
+has_global_include() {
+  local p
+  while IFS= read -r p; do
+    [ "$p" = "$owned_file" ] && return 0
+  done <<EOF
+$( (cd / && env -u GIT_DIR -u GIT_WORK_TREE git config --global --get-all include.path 2>/dev/null) || true )
+EOF
+  return 1
+}
+
+global_gitconfig_is_managed() {
+  local g="${GIT_CONFIG_GLOBAL:-$HOME/.gitconfig}"
+  local xdg="${XDG_CONFIG_HOME:-$HOME/.config}/git/config"
+  [ -n "${GIT_CONFIG_GLOBAL:-}" ] || [ -e "$g" ] || [ ! -e "$xdg" ] || g="$xdg"
+  [ -L "$g" ] || { command -v chezmoi >/dev/null 2>&1 && chezmoi source-path "$g" </dev/null >/dev/null 2>&1; }
+}
+
+backup_file=""
+err_tmp=""
+cleanup_temps() {
+  [ -n "$backup_file" ] && rm -f -- "$backup_file"
+  [ -n "$err_tmp" ] && rm -f -- "$err_tmp"
+}
+trap cleanup_temps EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+had_owned=0
+if [ -f "$owned_file" ]; then
+  had_owned=1
+  backup_file=$(mktemp "$(dirname "$owned_file")/.github-https.gitconfig.backup.XXXXXX")
+  cp -p -- "$owned_file" "$backup_file"
+fi
+
+had_include=0
+if has_global_include; then
+  had_include=1
+fi
+
+err_tmp=$(mktemp "${TMPDIR:-/tmp}/setup-github-https.err.XXXXXX")
+rc=0
+bash "$core_setup" "${active_args[@]}" 2>"$err_tmp" || rc=$?
+if [ -s "$err_tmp" ]; then
+  cat "$err_tmp" >&2
+fi
+
+if [ "$rc" -ne 0 ]; then
+  # Do not roll back if another process holds the setup lock.
+  if ! grep -Fq "${owned_file}.lock exists:" "$err_tmp"; then
+    if [ "$had_owned" -eq 1 ] && [ -n "$backup_file" ] && [ -f "$backup_file" ]; then
+      mv -f -- "$backup_file" "$owned_file"
+      backup_file=""
+    elif [ "$had_owned" -eq 0 ]; then
+      rm -f -- "$owned_file"
+    fi
+    if [ "$had_include" -eq 0 ] && has_global_include && ! global_gitconfig_is_managed; then
+      escaped_owned=$(printf '%s' "$owned_file" | sed 's/[][\\.^$*+?(){}|]/\\&/g')
+      (cd / && env -u GIT_DIR -u GIT_WORK_TREE git config --global --unset-all include.path "^${escaped_owned}$" 2>/dev/null) || true
+    fi
+  fi
+  exit "$rc"
+fi
