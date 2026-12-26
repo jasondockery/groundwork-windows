@@ -66,9 +66,9 @@ class CorePinTest(unittest.TestCase):
         self.assertIn("url = https://github.com/jasondockery/groundwork-core.git", modules)
         self.assertNotIn("x-access-token", modules)
 
-    def test_host_contract_checks_out_submodules(self) -> None:
+    def test_ci_jobs_check_out_submodules(self) -> None:
         workflow = (REPO / ".github/workflows/ci.yml").read_text()
         wrapper, host = workflow.split("host-contract:", 1)
-        self.assertNotIn("submodules:", wrapper)
+        self.assertIn("submodules: true", wrapper)
         self.assertIn("submodules: true", host)
         self.assertIn("runs-on: windows-latest", host)
