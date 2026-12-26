@@ -71,6 +71,12 @@ The script does not uninstall another browser and does not delete profile data. 
 
 The native host script is separate from WSL setup. Codex CLI, Claude Code, Grok Build, and OpenCode run inside WSL through the shared engine and need provider authentication there. Tailscale is installed on the host by the script; the WSL package does not start or enroll another daemon automatically. Windows apps update through their official updater, Microsoft Store, or the supported winget command. No Windows app is installed from a WSL shell.
 
+## GitHub HTTPS credentials
+
+`bootstrap.sh` runs `setup-github-https.sh` after `chezmoi init --apply` to configure owner-routed GitHub HTTPS credentials inside WSL2 by calling `core/git-credential/setup-github-https.sh` (default personal owner map: `jasondockery=jasondockery`). If `gh` is missing or a mapped account is not logged in to `github.com`, the step reports it and skips that owner cleanly so existing git pushes keep working and setup does not abort.
+
+Verify routing and repository configuration any time with `bash setup-github-https.sh --doctor` (calls `core/git-credential/check-github-https.sh --root ~/code`, plus `~/worktrees` when present). When `~/.gitconfig` is managed by chezmoi, add the `[include]` for `~/.config/groundwork/github-https.gitconfig` in the engine source as described in `core/git-credential/README.md` ("Managed gitconfigs"). Setup does not write SSH-to-HTTPS `insteadOf` or `pushInsteadOf` rewrites.
+
 ## History purges (opt-in)
 
 The commit identity guard is installed by the shared engine's apply, not by this repository. See [commit identity guard](docs/commit-identity.md).

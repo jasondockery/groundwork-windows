@@ -1,0 +1,317 @@
+"""Hermetic tests for setup-github-https.sh (groundwork-core v0.15.0 git-credential wiring).
+
+Protects:
+- setup-github-https.sh delegating to core/git-credential/setup-github-https.sh and
+  check-github-https.sh with a temp HOME and fake gh (never touching real HOME or network);
+- skipping cleanly when gh is missing or a mapped account is not logged in, without
+  leaving the owner helper active (no quit=1 on existing pushes) and without aborting;
+- no SSH-to-HTTPS insteadOf or pushInsteadOf rewrites written anywhere.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import tempfile
+import unittest
+
+REPO = Path(__file__).resolve().parents[1]
+WRAPPER = REPO / "setup-github-https.sh"
+BASH = shutil.which("bash")
+
+FAKE_GH = """#!/usr/bin/env python3
+import json, os, pathlib, sys
+
+state_file = pathlib.Path(os.environ["FAKE_GH_STATE"])
+state = json.loads(state_file.read_text()) if state_file.exists() else {}
+tokens = state.get("tokens", {})
+active = state.get("active", "")
+args = sys.argv[1:]
+
+if args[:2] == ["config", "get"] and len(args) >= 3:
+    val = state.get("config", {}).get(args[2], "")
+    if val:
+        print(val)
+        sys.exit(0)
+    sys.exit(1)
+
+if args[:2] == ["config", "set"] and len(args) >= 4:
+    state.setdefault("config", {})[args[2]] = args[3]
+    state_file.write_text(json.dumps(state))
+    sys.exit(0)
+
+if args[:2] == ["auth", "token"]:
+    user = active
+    i = 2
+    while i < len(args):
+        if args[i] in ("-u", "--user") and i + 1 < len(args):
+            user = args[i + 1]
+            i += 2
+        else:
+            i += 1
+    tok = tokens.get(user, "")
+    if tok:
+        print(tok)
+        sys.exit(0)
+    sys.exit(1)
+
+if args[:2] == ["auth", "status"]:
+    if not tokens:
+        print("You are not logged into any GitHub hosts.", file=sys.stderr)
+        sys.exit(1)
+    for user in tokens:
+        print(f"  Logged in to github.com account {user} (keyring)")
+    sys.exit(0)
+
+if args[:2] == ["auth", "git-credential"]:
+    op = args[2] if len(args) > 2 else ""
+    if op == "get":
+        sys.stdin.read()
+        tok = tokens.get(active, "")
+        if active and tok:
+            print(f"username={active}")
+            print(f"password={tok}")
+    sys.exit(0)
+
+sys.exit(1)
+"""
+
+
+class GitCredentialWrapperTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory(prefix="groundwork-git-cred-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.xdg_config = self.home / ".config"
+        self.xdg_data = self.home / ".local" / "share"
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.gh_state = self.root / "gh-state.json"
+
+        self.fake_gh = self.bin / "gh"
+        self.fake_gh.write_text(FAKE_GH)
+        self.fake_gh.chmod(self.fake_gh.stat().st_mode | stat.S_IXUSR)
+
+        self.env = {
+            "HOME": str(self.home),
+            "XDG_CONFIG_HOME": str(self.xdg_config),
+            "XDG_DATA_HOME": str(self.xdg_data),
+            "PATH": f"{self.bin}:/usr/local/bin:/usr/bin:/bin",
+            "GROUNDWORK_GH": str(self.fake_gh),
+            "FAKE_GH_STATE": str(self.gh_state),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_ASKPASS": "true",
+            "GCM_INTERACTIVE": "never",
+            "HTTP_PROXY": "http://127.0.0.1:1",
+            "HTTPS_PROXY": "http://127.0.0.1:1",
+            "NO_PROXY": "",
+        }
+
+    def set_gh_state(self, tokens: dict[str, str], active: str = "") -> None:
+        import json
+
+        self.gh_state.write_text(json.dumps({"tokens": tokens, "active": active, "config": {}}))
+
+    def run_wrapper(self, *args: str, env: dict[str, str] | None = None, status: int = 0) -> subprocess.CompletedProcess[str]:
+        res = subprocess.run(
+            [BASH, str(WRAPPER), *args],
+            env=env if env is not None else self.env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(res.returncode, status, f"stdout:\n{res.stdout}\nstderr:\n{res.stderr}")
+        return res
+
+    def credential_fill(self, path: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", "credential", "fill"],
+            input=f"protocol=https\nhost=github.com\npath={path}\n\n",
+            cwd="/",
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
+    def assert_no_instead_of(self) -> None:
+        owned = self.xdg_config / "groundwork" / "github-https.gitconfig"
+        if owned.exists():
+            text = owned.read_text().lower()
+            self.assertNotIn("insteadof", text)
+            self.assertNotIn("pushinsteadof", text)
+        cfg = subprocess.run(
+            ["git", "config", "--global", "--includes", "--list"],
+            cwd="/",
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertNotIn("insteadof", cfg.stdout.lower())
+
+    def test_help_and_invalid_args_have_no_side_effects(self) -> None:
+        self.run_wrapper("--help", status=0)
+        self.run_wrapper("-h", status=0)
+        self.run_wrapper("--unknown-flag", status=64)
+        self.run_wrapper("--map", "missing-equals", status=64)
+        self.run_wrapper("--map", "owner=", status=64)
+        self.run_wrapper("--map", "=account", status=64)
+        self.run_wrapper("--check", "--map", "jasondockery=jasondockery", status=64)
+        self.assertFalse((self.xdg_config / "groundwork" / "github-https.gitconfig").exists())
+        self.assertFalse((self.home / ".gitconfig").exists())
+
+    def test_logged_in_setup_idempotency_doctor_and_no_instead_of(self) -> None:
+        self.set_gh_state(tokens={"jasondockery": "tok-personal-123"}, active="jasondockery")
+        code_dir = self.home / "code"
+        repo_dir = code_dir / "demo-repo"
+        repo_dir.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(repo_dir)], env=self.env, check=True)
+        subprocess.run(
+            ["git", "-C", str(repo_dir), "remote", "add", "origin", "https://github.com/jasondockery/demo-repo.git"],
+            env=self.env,
+            check=True,
+        )
+
+        first = self.run_wrapper()
+        self.assertIn("wrote", first.stdout)
+        owned = self.xdg_config / "groundwork" / "github-https.gitconfig"
+        self.assertTrue(owned.exists())
+        self.assert_no_instead_of()
+
+        # Real git credential fill returns the mapped account and token.
+        fill = self.credential_fill("jasondockery/demo-repo.git")
+        self.assertEqual(fill.returncode, 0, fill.stderr)
+        self.assertIn("username=jasondockery", fill.stdout)
+        self.assertIn("password=tok-personal-123", fill.stdout)
+
+        # Second run is a no-op.
+        second = self.run_wrapper()
+        self.assertIn("nothing changed", second.stdout)
+
+        # Doctor passes with default --root ~/code.
+        doc = self.run_wrapper("--doctor")
+        self.assertIn("ok:", doc.stdout)
+        self.assertNotIn("FAIL:", doc.stdout)
+
+    def test_not_logged_in_skips_cleanly_without_activating_helper(self) -> None:
+        self.set_gh_state(tokens={}, active="")
+        res = self.run_wrapper(status=0)
+        self.assertIn("not logged in", res.stderr)
+        self.assertFalse((self.xdg_config / "groundwork" / "github-https.gitconfig").exists())
+        self.assert_no_instead_of()
+
+        # Helper must not be active or return quit=1.
+        fill = self.credential_fill("jasondockery/some-repo.git")
+        self.assertNotIn("told us to quit", fill.stderr)
+        self.assertNotIn("quit=1", fill.stdout)
+
+        # Doctor reports FAIL when setup is not active.
+        doc = self.run_wrapper("--check", status=1)
+        self.assertIn("FAIL:", doc.stdout)
+
+    def test_logged_out_after_previous_setup_deactivates_stale_owned_file(self) -> None:
+        # First run: logged in -> activates helper.
+        self.set_gh_state(tokens={"jasondockery": "tok-personal-123"}, active="jasondockery")
+        self.run_wrapper(status=0)
+        owned = self.xdg_config / "groundwork" / "github-https.gitconfig"
+        self.assertTrue(owned.exists())
+
+        # Later: account is logged out, setup reruns -> must remove stale owned file so
+        # git does not receive quit=1 on existing pushes.
+        self.set_gh_state(tokens={}, active="")
+        res = self.run_wrapper(status=0)
+        self.assertIn("not logged in", res.stderr)
+        self.assertFalse(owned.exists())
+
+        fill = self.credential_fill("jasondockery/some-repo.git")
+        self.assertNotIn("told us to quit", fill.stderr)
+        self.assertNotIn("quit=1", fill.stdout)
+
+    def test_partial_login_activates_only_logged_in_owner(self) -> None:
+        self.set_gh_state(tokens={"jasondockery": "tok-personal-123"}, active="jasondockery")
+        res = self.run_wrapper(
+            "--map", "jasondockery=jasondockery",
+            "--map", "work-org=work-acct",
+            status=0,
+        )
+        self.assertIn("skipping work-org=work-acct", res.stderr)
+        owned = self.xdg_config / "groundwork" / "github-https.gitconfig"
+        content = owned.read_text()
+        self.assertIn("jasondockery = jasondockery", content)
+        self.assertNotIn("work-org", content)
+        self.assert_no_instead_of()
+
+        # Mapped logged-in owner works; unmapped skipped owner does not quit=1.
+        fill_personal = self.credential_fill("jasondockery/repo.git")
+        self.assertEqual(fill_personal.returncode, 0, fill_personal.stderr)
+        self.assertIn("username=jasondockery", fill_personal.stdout)
+        fill_work = self.credential_fill("work-org/repo.git")
+        self.assertNotIn("told us to quit", fill_work.stderr)
+
+    def test_missing_gh_skips_cleanly_without_aborting(self) -> None:
+        isolated_bin = self.root / "no-gh-bin"
+        isolated_bin.mkdir()
+        for tool in ("bash", "git", "tr", "sed", "dirname", "mkdir", "rm", "env"):
+            found = shutil.which(tool)
+            self.assertTrue(found, tool)
+            (isolated_bin / tool).symlink_to(found)
+        env = dict(self.env)
+        env.pop("GROUNDWORK_GH", None)
+        env["PATH"] = str(isolated_bin)
+
+        res = self.run_wrapper(env=env, status=0)
+        self.assertIn("gh not found", res.stderr)
+        self.assertFalse((self.xdg_config / "groundwork" / "github-https.gitconfig").exists())
+
+    def test_bootstrap_wires_setup_github_https_without_aborting(self) -> None:
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        bootstrap_copy = scripts / "bootstrap.sh"
+        bootstrap_copy.write_text(
+            (REPO / "bootstrap.sh").read_text().replace("/usr/share/omarchy", str(self.root / "no-omarchy"))
+        )
+        marker = self.root / "github-https-ran"
+        (scripts / "setup-github-https.sh").write_text(
+            f'#!/usr/bin/env bash\ntouch "{marker}"\nexit "${{FAKE_SETUP_EXIT:-0}}"\n'
+        )
+        b_bin = self.root / "b-bin"
+        b_bin.mkdir()
+        for tool in ("bash", "dirname", "mkdir", "touch"):
+            found = shutil.which(tool)
+            self.assertTrue(found, tool)
+            (b_bin / tool).symlink_to(found)
+        for name, body in (
+            ("uname", '#!/usr/bin/env bash\n[[ "$1" == -s ]] && echo Linux || echo 6.1.0-microsoft-standard-WSL2\n'),
+            ("chezmoi", "#!/usr/bin/env bash\nexit 0\n"),
+            ("git", '#!/usr/bin/env bash\n[[ "$1" == clone ]] && mkdir -p "${@: -1}"\nexit 0\n'),
+        ):
+            p = b_bin / name
+            p.write_text(body)
+            p.chmod(p.stat().st_mode | stat.S_IXUSR)
+
+        base_env = {
+            "PATH": str(b_bin),
+            "HOME": str(self.home),
+            "GROUNDWORK_ENGINE_DIR": str(self.root / "engine-prep"),
+        }
+        # --prepare-only must not run setup-github-https.sh
+        prep = subprocess.run([BASH, str(bootstrap_copy), "--prepare-only"], env=base_env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(prep.returncode, 0, prep.stderr)
+        self.assertFalse(marker.exists())
+
+        # Normal apply runs setup-github-https.sh and does not abort even if it exits non-zero.
+        apply_env = dict(base_env, GROUNDWORK_ENGINE_DIR=str(self.root / "engine-apply"), FAKE_SETUP_EXIT="1")
+        applied = subprocess.run([BASH, str(bootstrap_copy)], env=apply_env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertTrue(marker.exists())
+        self.assertIn("Warning: GitHub HTTPS credential setup did not complete", applied.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

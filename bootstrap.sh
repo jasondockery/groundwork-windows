@@ -4,6 +4,7 @@ set -euo pipefail
 usage() {
   echo "Usage: $0 [--prepare-only] [--with-git-filter-repo] [--with-rex]"
   echo "Run inside WSL2 to prepare and apply the shared Groundwork Unix environment."
+  echo "Also configures owner-routed GitHub HTTPS credentials via setup-github-https.sh when gh is logged in."
   echo "--prepare-only clones the engine and prints preview steps without applying it."
   echo "--with-git-filter-repo installs git-filter-repo for your user with pipx, never with root. It is off by default."
   echo "--with-rex installs and configures Rex inside WSL2 and seeds ~/.config/rex/init.lua non-destructively. See docs/rex.md."
@@ -79,4 +80,11 @@ if [[ $with_rex -eq 1 ]]; then
   bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/install-rex.sh"
 fi
 
-exec chezmoi --source "$engine_dir" init --apply
+chezmoi --source "$engine_dir" init --apply
+
+# Owner-routed GitHub HTTPS credentials via pinned groundwork-core.
+# Skips cleanly when gh is missing or a mapped account is not logged in, and
+# never aborts bootstrap. See README.md and core/git-credential/README.md.
+if ! bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/setup-github-https.sh"; then
+  echo "Warning: GitHub HTTPS credential setup did not complete; run 'bash setup-github-https.sh --doctor' to inspect." >&2
+fi
