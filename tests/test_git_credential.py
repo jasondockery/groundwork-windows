@@ -158,13 +158,42 @@ class GitCredentialWrapperTests(unittest.TestCase):
     def test_help_and_invalid_args_have_no_side_effects(self) -> None:
         self.run_wrapper("--help", status=0)
         self.run_wrapper("-h", status=0)
-        self.run_wrapper("--unknown-flag", status=64)
-        self.run_wrapper("--map", "missing-equals", status=64)
-        self.run_wrapper("--map", "owner=", status=64)
-        self.run_wrapper("--map", "=account", status=64)
-        self.run_wrapper("--check", "--map", "jasondockery=jasondockery", status=64)
-        self.assertFalse((self.xdg_config / "groundwork" / "github-https.gitconfig").exists())
-        self.assertFalse((self.home / ".gitconfig").exists())
+
+        # Seed a valid owned file first, then verify invalid inputs never mutate or delete it
+        # (even when gh is logged out or another mapped account is logged in).
+        self.set_gh_state(tokens={"jasondockery": "tok-personal-123"}, active="jasondockery")
+        self.run_wrapper(status=0)
+        owned = self.xdg_config / "groundwork" / "github-https.gitconfig"
+        before_bytes = owned.read_bytes()
+
+        non_exec_helper = self.root / "not-executable-helper"
+        non_exec_helper.write_text("#!/usr/bin/env bash\n")
+        non_exec_helper.chmod(0o644)
+
+        invalid_invocations = [
+            ("--unknown-flag",),
+            ("--map", "missing-equals"),
+            ("--map", "owner="),
+            ("--map", "=account"),
+            ("--map", "bad_owner=bad_acct"),
+            ("--map", "1owner=account"),
+            ("--map", "jasondockery=-flag"),
+            ("--map", "jasondockery=a=b"),
+            ("--map", "jasondockery=jasondockery", "--map", "bad_owner=bad_acct"),
+            ("--map", "jasondockery=jasondockery", "--map", "JASONDOCKERY=unlogged"),
+            ("--helper", "relative/path"),
+            ("--helper", "/path with spaces/helper"),
+            ("--helper", str(non_exec_helper)),
+            ("--check", "--map", "jasondockery=jasondockery"),
+        ]
+        # Verify while logged in and while logged out.
+        for tokens in ({"jasondockery": "tok-personal-123"}, {}):
+            self.set_gh_state(tokens=tokens, active="jasondockery" if tokens else "")
+            for args in invalid_invocations:
+                with self.subTest(logged_in=bool(tokens), args=args):
+                    self.run_wrapper(*args, status=64)
+                    self.assertTrue(owned.exists())
+                    self.assertEqual(owned.read_bytes(), before_bytes)
 
     def test_logged_in_setup_idempotency_doctor_and_no_instead_of(self) -> None:
         self.set_gh_state(tokens={"jasondockery": "tok-personal-123"}, active="jasondockery")
@@ -268,6 +297,48 @@ class GitCredentialWrapperTests(unittest.TestCase):
         res = self.run_wrapper(env=env, status=0)
         self.assertIn("gh not found", res.stderr)
         self.assertFalse((self.xdg_config / "groundwork" / "github-https.gitconfig").exists())
+
+        # Also pin stale-file cleanup (and dangling symlink cleanup) when gh is missing.
+        owned = self.xdg_config / "groundwork" / "github-https.gitconfig"
+        owned.parent.mkdir(parents=True, exist_ok=True)
+        owned.write_text("[ghaccount]\n\tjasondockery = jasondockery\n")
+        res_stale = self.run_wrapper(env=env, status=0)
+        self.assertIn("removed stale", res_stale.stderr)
+        self.assertFalse(owned.exists())
+
+        owned.symlink_to(self.root / "nonexistent-target")
+        res_symlink = self.run_wrapper(env=env, status=0)
+        self.assertIn("removed stale", res_symlink.stderr)
+        self.assertFalse(owned.is_symlink())
+
+    def test_default_rerun_preserves_existing_multi_owner_mappings(self) -> None:
+        self.set_gh_state(
+            tokens={"jasondockery": "tok-personal-123", "work-acct": "tok-work-456"},
+            active="jasondockery",
+        )
+        self.run_wrapper(
+            "--map", "jasondockery=jasondockery",
+            "--map", "example-org=work-acct",
+            status=0,
+        )
+        owned = self.xdg_config / "groundwork" / "github-https.gitconfig"
+        self.assertIn("example-org = work-acct", owned.read_text())
+
+        # Rerunning with no --map (as bootstrap.sh does) preserves both logged-in mappings.
+        rerun = self.run_wrapper(status=0)
+        self.assertIn("nothing changed", rerun.stdout)
+        content = owned.read_text()
+        self.assertIn("jasondockery = jasondockery", content)
+        self.assertIn("example-org = work-acct", content)
+
+        # If work-acct later logs out, rerunning with no --map drops work-acct cleanly
+        # while keeping jasondockery active.
+        self.set_gh_state(tokens={"jasondockery": "tok-personal-123"}, active="jasondockery")
+        after_logout = self.run_wrapper(status=0)
+        self.assertIn("skipping example-org=work-acct", after_logout.stderr)
+        content_after = owned.read_text()
+        self.assertIn("jasondockery = jasondockery", content_after)
+        self.assertNotIn("example-org", content_after)
 
     def test_bootstrap_wires_setup_github_https_without_aborting(self) -> None:
         scripts = self.root / "scripts"
