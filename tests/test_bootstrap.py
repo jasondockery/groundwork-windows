@@ -111,18 +111,13 @@ class BootstrapTests(unittest.TestCase):
         self.env['FIXTURE_ORIGIN'] = ssh_origin
         result = self.run_wrapper('--prepare-only', status=1)
         self.assertIn('origin differs', result.stderr)
+        self.run_wrapper(status=1)
+        self.assertFalse((self.root / 'applied').exists())
         self.env['GROUNDWORK_REPO_URL'] = ssh_origin
         self.run_wrapper('--prepare-only')
         self.assertFalse((self.root / 'applied').exists())
         self.assertFalse(any(call[1:2] == ['clone'] for call in self.calls()))
         self.assertFalse(any('set-url' in call for call in self.calls()))
-
-    @unittest.skipIf(Path('/usr/share/omarchy').exists(), 'positive wrapper boundary requires a non-Omarchy host; covered in CI')
-    def test_wrong_engine_origin_is_preserved(self):
-        self.run_wrapper('--prepare-only')
-        self.env['FIXTURE_ORIGIN'] = 'git@github.com:someone/unrelated.git'
-        self.run_wrapper(status=1)
-        self.assertFalse((self.root / 'applied').exists())
 
     @unittest.skipIf(Path('/usr/share/omarchy').exists(), 'positive wrapper boundary requires a non-Omarchy host; covered in CI')
     def test_sentinel_config_dirs_stay_empty(self):

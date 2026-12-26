@@ -10,4 +10,6 @@ Omarchy's keybindings and conventions are the target where they fit. T3 Code Nig
 
 Parse arguments before side effects. Help and invalid input must not mutate anything. Preserve Windows and WSL configuration, SSH credentials, Git identities, and old checkouts during migration. Test wrappers with isolated fixtures; never claim native Windows, WSL, desktop, or remote acceptance from a Linux-only fixture.
 
+The blocking CI tier (`wrapper` and `host-contract` in `.github/workflows/ci.yml`) has a 5-minute wall-clock budget. Keep suites within budget by following `skills/testing-strategy/SKILL.md` (§7–§8) rather than raising the budget or job timeouts.
+
 The commit identity guard belongs to the `groundwork-mac` engine (`run_after_24-commit-identity-guard.sh.tmpl`). Do not add an installer here; two installers fight over the dispatcher and the guard symlink. Documentation lives in `docs/commit-identity.md`.
