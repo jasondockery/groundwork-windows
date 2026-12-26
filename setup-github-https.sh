@@ -14,19 +14,25 @@ usage() {
   cat <<'EOF'
 Usage:
   setup-github-https.sh [--map OWNER=ACCOUNT]... [--helper PATH]
+                        [--install-gh-wrapper DIR]
   setup-github-https.sh --check|--doctor [--root DIR]... [REPO]...
 
-Configure or verify owner-routed GitHub HTTPS credentials in WSL2 via
-core/git-credential/:
-  --map OWNER=ACCOUNT  Map a GitHub owner to a gh account (repeatable;
-                       defaults to jasondockery=jasondockery).
-  --helper PATH        Pass a custom helper path through to core's setup.
-  --check, --doctor    Run core/git-credential/check-github-https.sh
-                       (defaults to --root ~/code, plus ~/worktrees if present).
-  --root DIR           Directory to scan for repositories in --check/--doctor mode.
-  -h, --help           Show this help text and exit without making changes.
+Configure or verify owner-routed GitHub HTTPS credentials and the owner-routed
+gh CLI wrapper in WSL2 via core/git-credential/:
+  --map OWNER=ACCOUNT         Map a GitHub owner to a gh account (repeatable;
+                              defaults to jasondockery=jasondockery).
+  --helper PATH               Pass a custom helper path through to core's setup.
+  --install-gh-wrapper DIR    Install the owner-routed gh wrapper as DIR/gh
+                              (defaults to ~/.local/bin).
+  --check, --doctor           Run core/git-credential/check-github-https.sh
+                              (defaults to --root ~/code, plus ~/worktrees if
+                              present) and verify the gh wrapper is first on PATH.
+  --root DIR                  Directory to scan for repositories in
+                              --check/--doctor mode.
+  -h, --help                  Show this help text and exit without making changes.
 
 Skips unauthenticated accounts cleanly so existing git pushes keep working.
+Never overwrites an existing non-Groundwork gh binary or symlink.
 Does not configure SSH-to-HTTPS insteadOf or pushInsteadOf rewrites.
 EOF
 }
@@ -34,6 +40,8 @@ EOF
 check_only=0
 helper=""
 helper_set=0
+wrapper_dir=""
+wrapper_dir_set=0
 maps=()
 doctor_args=()
 
@@ -52,6 +60,12 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] && [ -n "$2" ] || { echo "Missing or empty value for --helper." >&2; usage >&2; exit 64; }
       helper="$2"
       helper_set=1
+      shift 2
+      ;;
+    --install-gh-wrapper)
+      [ $# -ge 2 ] && [ -n "$2" ] || { echo "Missing or empty value for --install-gh-wrapper." >&2; usage >&2; exit 64; }
+      wrapper_dir="$2"
+      wrapper_dir_set=1
       shift 2
       ;;
     --root)
@@ -120,11 +134,20 @@ validate_setup_args() {
       exit 64
     fi
   fi
+  if [ "$wrapper_dir_set" -eq 1 ]; then
+    case "$wrapper_dir" in
+      /*) ;;
+      *) echo "Invalid --install-gh-wrapper path (must be an absolute path): $wrapper_dir" >&2; usage >&2; exit 64 ;;
+    esac
+    case "$wrapper_dir" in
+      *[!A-Za-z0-9/._+@~-]*) echo "Invalid --install-gh-wrapper path (contains characters git would split): $wrapper_dir" >&2; usage >&2; exit 64 ;;
+    esac
+  fi
 }
 
 if [ "$check_only" -eq 1 ]; then
-  if [ ${#maps[@]} -gt 0 ] || [ "$helper_set" -eq 1 ]; then
-    echo "--map and --helper cannot be used with --check/--doctor." >&2
+  if [ ${#maps[@]} -gt 0 ] || [ "$helper_set" -eq 1 ] || [ "$wrapper_dir_set" -eq 1 ]; then
+    echo "--map, --helper, and --install-gh-wrapper cannot be used with --check/--doctor." >&2
     usage >&2
     exit 64
   fi
@@ -143,6 +166,49 @@ core_setup="$core_dir/setup-github-https.sh"
 core_check="$core_dir/check-github-https.sh"
 core_helper="$core_dir/owner-credential-helper.sh"
 
+# True if FILE (following symlinks) is a Groundwork gh-owner-wrapper script.
+# Reads at most 128 bytes so real gh binaries are never scanned.
+is_gh_wrapper() {
+  local f=$1 l1="" l2=""
+  [ -r "$f" ] && [ ! -d "$f" ] || return 1
+  {
+    IFS= read -r l1 || true
+    IFS= read -r l2 || true
+  } <<EOF
+$(dd if="$f" bs=128 count=1 2>/dev/null | tr -d '\0')
+EOF
+  [ "$l1" = "# groundwork-gh-owner-wrapper" ] || [ "$l2" = "# groundwork-gh-owner-wrapper" ]
+}
+
+check_gh_wrapper() {
+  local expected_dir="$HOME/.local/bin"
+  local expected="$expected_dir/gh"
+  local first_gh
+  first_gh=$(command -v gh 2>/dev/null || true)
+  if [ -n "$first_gh" ] && [ -x "$first_gh" ] && is_gh_wrapper "$first_gh"; then
+    printf 'ok: owner-routed gh wrapper is installed and first on PATH (%s)\n' "$first_gh"
+    return 0
+  fi
+  if [ -x "$expected" ] && is_gh_wrapper "$expected"; then
+    if [ -n "$first_gh" ]; then
+      printf 'FAIL: owner-routed gh wrapper at %s is shadowed on PATH by %s\n' "$expected" "$first_gh"
+      printf '  fix: put %s ahead of %s on PATH\n' "$expected_dir" "$(dirname "$first_gh")"
+    else
+      printf 'FAIL: owner-routed gh wrapper at %s is not on PATH\n' "$expected"
+      printf '  fix: add %s to PATH\n' "$expected_dir"
+    fi
+    return 1
+  fi
+  if [ -e "$expected" ] || [ -L "$expected" ]; then
+    printf 'FAIL: %s exists and is not the Groundwork gh wrapper\n' "$expected"
+    printf '  fix: inspect or move %s, then rerun: bash %s\n' "$expected" "$repo_dir/setup-github-https.sh"
+    return 1
+  fi
+  printf 'FAIL: owner-routed gh wrapper is not installed at %s\n' "$expected"
+  printf '  fix: bash %s\n' "$repo_dir/setup-github-https.sh"
+  return 1
+}
+
 if [ "$check_only" -eq 1 ]; then
   if [ ! -f "$core_check" ]; then
     echo "Missing core/git-credential/check-github-https.sh. Run: git submodule update --init" >&2
@@ -154,7 +220,12 @@ if [ "$check_only" -eq 1 ]; then
       doctor_args+=(--root "$HOME/worktrees")
     fi
   fi
-  exec bash "$core_check" "${doctor_args[@]}"
+  doctor_rc=0
+  bash "$core_check" "${doctor_args[@]}" || doctor_rc=$?
+  if ! check_gh_wrapper; then
+    [ "$doctor_rc" -ne 0 ] || doctor_rc=1
+  fi
+  exit "$doctor_rc"
 fi
 
 if [ ! -f "$core_setup" ] || [ ! -f "$core_helper" ]; then
@@ -245,6 +316,11 @@ if [ -n "$helper" ]; then
   active_args+=(--helper "$helper")
 fi
 
+if [ "$wrapper_dir_set" -eq 0 ]; then
+  wrapper_dir="$HOME/.local/bin"
+fi
+active_args+=(--install-gh-wrapper "$wrapper_dir")
+
 has_global_include() {
   local p
   while IFS= read -r p; do
@@ -284,6 +360,12 @@ if has_global_include; then
   had_include=1
 fi
 
+wrapper_target="$wrapper_dir/gh"
+had_wrapper=0
+if [ -e "$wrapper_target" ] || [ -L "$wrapper_target" ]; then
+  had_wrapper=1
+fi
+
 err_tmp=$(mktemp "${TMPDIR:-/tmp}/setup-github-https.err.XXXXXX")
 rc=0
 bash "$core_setup" "${active_args[@]}" 2>"$err_tmp" || rc=$?
@@ -299,6 +381,9 @@ if [ "$rc" -ne 0 ]; then
       backup_file=""
     elif [ "$had_owned" -eq 0 ]; then
       rm -f -- "$owned_file"
+    fi
+    if [ "$had_wrapper" -eq 0 ] && [ ! -L "$wrapper_target" ] && is_gh_wrapper "$wrapper_target"; then
+      rm -f -- "$wrapper_target"
     fi
     if [ "$had_include" -eq 0 ] && has_global_include && ! global_gitconfig_is_managed; then
       escaped_owned=$(printf '%s' "$owned_file" | sed 's/[][\\.^$*+?(){}|]/\\&/g')
