@@ -128,11 +128,6 @@ class GitFilterRepoTests(unittest.TestCase):
         for call in self.calls():
             self.assertTrue(call == 'git filter-repo -h' or call.startswith(('pipx', 'timeout')), call)
 
-    def test_bootstrap_only_installs_on_the_explicit_flag(self):
-        text = BOOTSTRAP.read_text()
-        self.assertIn('--with-git-filter-repo', text)
-        self.assertIn('install-git-filter-repo.sh', text)
-
     def test_bootstrap_flag_runs_the_helper_only_when_asked(self):
         scripts = self.root / 'scripts'
         scripts.mkdir()
