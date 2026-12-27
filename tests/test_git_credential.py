@@ -113,6 +113,7 @@ class GitCredentialWrapperTests(unittest.TestCase):
             "XDG_DATA_HOME": str(self.xdg_data),
             "PATH": f"{self.home / '.local' / 'bin'}:{self.bin}:/usr/local/bin:/usr/bin:/bin",
             "GROUNDWORK_GH": str(self.fake_gh),
+            "GROUNDWORK_GH_TRUSTED_PATHS": "",
             "FAKE_GH_STATE": str(self.gh_state),
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_TERMINAL_PROMPT": "0",
@@ -443,6 +444,41 @@ class GitCredentialWrapperTests(unittest.TestCase):
         res_symlink = self.run_wrapper(env=env, status=0)
         self.assertIn("removed stale", res_symlink.stderr)
         self.assertFalse(owned.is_symlink())
+
+    def test_path_lookup_uses_wrapper_dir_anchor_and_fails_closed(self) -> None:
+        self.set_gh_state(tokens={"jasondockery": "tok-personal-123"}, active="jasondockery")
+        isolated_bin = self.root / "sys-no-gh-bin"
+        isolated_bin.mkdir()
+        for tool in (
+            "bash", "sh", "git", "tr", "sed", "dirname", "mkdir", "rm", "env",
+            "dd", "mktemp", "ln", "cmp", "mv", "cat", "chmod", "cp", "grep",
+            "cut", "sort", "od", "python3",
+        ):
+            found = shutil.which(tool)
+            self.assertTrue(found, tool)
+            (isolated_bin / tool).symlink_to(found)
+
+        wrapper_dir = self.home / ".local" / "bin"
+        owned = self.xdg_config / "groundwork" / "github-https.gitconfig"
+
+        # Forward-only PATH scan: gh appearing BEFORE wrapper_dir is ignored (fail closed).
+        before_env = dict(self.env)
+        before_env.pop("GROUNDWORK_GH", None)
+        before_env["PATH"] = f"{self.bin}:{wrapper_dir}:{isolated_bin}"
+        res_before = self.run_wrapper(env=before_env, status=0)
+        self.assertIn("gh not found", res_before.stderr)
+        self.assertFalse(owned.exists())
+
+        # When gh appears AFTER wrapper_dir on PATH, setup passes --after-dir to core
+        # and resolves it even before the wrapper has been installed.
+        after_env = dict(self.env)
+        after_env.pop("GROUNDWORK_GH", None)
+        after_env["PATH"] = f"{wrapper_dir}:{self.bin}:{isolated_bin}"
+        res_after = self.run_wrapper(env=after_env, status=0)
+        self.assertIn("wrote", res_after.stdout)
+        self.assertTrue(owned.exists())
+        self.assertIn(f"!{self.fake_gh} auth git-credential", owned.read_text())
+        self.assertTrue((wrapper_dir / "gh").exists())
 
     def test_default_rerun_preserves_existing_multi_owner_mappings(self) -> None:
         self.set_gh_state(

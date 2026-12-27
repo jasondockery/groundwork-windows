@@ -284,7 +284,11 @@ deactivate_stale_owned_file() {
   fi
 }
 
-gh=$(bash "$core_helper" gh-path 2>/dev/null) || gh=""
+if [ "$wrapper_dir_set" -eq 0 ]; then
+  wrapper_dir="$HOME/.local/bin"
+fi
+
+gh=$(bash "$core_helper" gh-path --after-dir "$wrapper_dir" 2>/dev/null) || gh=""
 if [ -z "$gh" ] || [ ! -x "$gh" ]; then
   echo "setup-github-https: gh not found; skipping GitHub HTTPS credential routing (install gh and run 'gh auth login --hostname github.com --git-protocol https', then rerun)." >&2
   deactivate_stale_owned_file
@@ -295,7 +299,7 @@ active_args=()
 for entry in "${maps[@]}"; do
   owner="${entry%%=*}"
   account="${entry#*=}"
-  token=$(GH_PROMPT_DISABLED=1 "$gh" auth token -h github.com -u "$account" </dev/null 2>/dev/null) || token=""
+  token=$(GROUNDWORK_GH_WRAPPER_SEEN=1 GH_PROMPT_DISABLED=1 "$gh" auth token -h github.com -u "$account" </dev/null 2>/dev/null) || token=""
   case "$token" in
     '' | *[[:space:]]*)
       echo "setup-github-https: skipping $owner=$account (gh account '$account' is not logged in to github.com; run: gh auth login --hostname github.com --git-protocol https)." >&2
@@ -316,9 +320,6 @@ if [ -n "$helper" ]; then
   active_args+=(--helper "$helper")
 fi
 
-if [ "$wrapper_dir_set" -eq 0 ]; then
-  wrapper_dir="$HOME/.local/bin"
-fi
 active_args+=(--install-gh-wrapper "$wrapper_dir")
 
 has_global_include() {
