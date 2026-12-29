@@ -21,6 +21,7 @@ jobs:
       - run: bash -n install-git-filter-repo.sh
       - run: bash -n install-rex.sh
       - run: bash -n setup-github-https.sh
+      - run: bash -n setup-commit-guard.sh
       - run: python3 -B -m unittest discover -s tests -v
 
   host-contract:

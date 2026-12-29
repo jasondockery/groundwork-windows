@@ -79,7 +79,7 @@ Verify routing, repository configuration, and `gh` wrapper `PATH` precedence any
 
 ## History purges (opt-in)
 
-The commit identity guard is installed by the shared engine's apply, not by this repository. See [commit identity guard](docs/commit-identity.md).
+`bootstrap.sh` also runs `setup-commit-guard.sh` (wrapping `core/commit-guard/install-commit-guard.sh`), which soft-skips cleanly when the shared `groundwork-mac` engine owns the guard in WSL2 or when no owners are configured. Run `bash setup-commit-guard.sh --owner <owner>` (or `--doctor --owner <owner>`) for standalone WSL2 setup and verification. See [commit identity guard](docs/commit-identity.md).
 
 `bash bootstrap.sh --with-git-filter-repo` installs `git-filter-repo` inside WSL2, for your user, with pipx, with no root. It is off by default and is never installed otherwise. Setup never rewrites history. The procedure is the shared [history purge runbook](https://github.com/jasondockery/groundwork-core/blob/v0.8.1/docs/history-purge.md); the proof check and removal are in [git-filter-repo](docs/git-filter-repo.md).
 
